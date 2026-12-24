@@ -652,8 +652,13 @@ JLC's multilayer stack. tscircuit is out here (its JLC import can fail on such p
 for symbol + footprint) — build the board directly in KiCad Python (`/usr/bin/python3`, `import pcbnew`).
 
 **Measured on a 565-ball part, ~150 signals used, planes in place:** 4 layers (2 signal) left 17–20
-escapes unrouted; 6 layers (F / GND / sig / PWR / GND / B) left 4, with standard 0.25/0.15 vias.
+escapes unrouted; 6 layers (F / GND / sig / PWR / GND / B) left 4, with 0.25/0.15 vias.
 JLC's 0.2/0.1 small via (boards ≤ 1.0 mm) bought nothing. Plan on 6 layers for this class of chip.
+**Price the via before committing to it:** on JLC's 6-layer quote the 0.15 mm hole is a premium option
+(Dec 2026, 5 boards 115 × 77 mm: +$35 for the via, and it forces a 4-wire Kelvin test +$17 and TG155
++$4: $112 total, about half of it for the via). Their 0.2 mm hole (0.3–0.35 mm pad) is the next size up
+(its price not checked here): try the fan-out at that size, and upload the gerber zip to the quote page
+early to see the real number for each option.
 
 1. **Classify every ball first**, from the footprint + symbol: ring (outer / second / core), and kind
    (ground / power rail / signal / unused). Decide which interfaces the product uses; leave unused
