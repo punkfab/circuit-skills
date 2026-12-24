@@ -648,12 +648,16 @@ shorts from `fanout_planes.py`'s naive offset). Two rules:
 ## Fine-pitch BGA fan-out on JLCPCB 4-layer (SoC-down boards)
 
 For an application-processor BGA (hundreds of balls, mixed 0.40/0.65 mm pitch, e.g. Rockchip FCCSP) on
-JLC's 4-layer stack. tscircuit is out here (its JLC import can fail on such parts; use `easyeda2kicad`
+JLC's multilayer stack. tscircuit is out here (its JLC import can fail on such parts; use `easyeda2kicad`
 for symbol + footprint) — build the board directly in KiCad Python (`/usr/bin/python3`, `import pcbnew`).
 
+**Measured on a 565-ball part, ~150 signals used, planes in place:** 4 layers (2 signal) left 17–20
+escapes unrouted; 6 layers (F / GND / sig / PWR / GND / B) left 4, with standard 0.25/0.15 vias.
+JLC's 0.2/0.1 small via (boards ≤ 1.0 mm) bought nothing. Plan on 6 layers for this class of chip.
+
 1. **Classify every ball first**, from the footprint + symbol: ring (outer / second / core), and kind
-   (ground / power rail / signal / unused). Decide which interfaces the product uses; leaving unused
-   PHYs (HDMI, eDP, CSI, PCIe, USB3…) unconnected is what makes 2 signal layers enough.
+   (ground / power rail / signal / unused). Decide which interfaces the product uses; leave unused
+   PHYs (HDMI, eDP, CSI, PCIe, USB3…) unconnected — it cuts the escape count a lot.
    Function → ball: the Linux `rk3568-pinctrl.dtsi` style pinctrl groups map interfaces to GPIO names.
 2. **Count escape capacity before drawing**: no trace fits between two 0.40 mm balls (0.18 mm gap, a
    trace needs 0.27). Outer-row balls go straight out; a second-row ball goes out only through a
@@ -674,8 +678,11 @@ Freerouting traps found doing this (2.6.0):
 - **It does not know hole clearance.** Route with a 0.15 mm net-class clearance (on a 0.25/0.15 via
   that equals the 0.2 mm hole rule), then restore 0.09 mm and let KiCad DRC check the real rule.
   Routing at 0.09 gave 0 unrouted and 202 hole-clearance errors.
-- **It routes on inner layers marked `(type power)`** when they hold no plane. Add a rule area
-  (`ZONE.SetIsRuleArea(True)`, `SetDoNotAllowTracks(True)`, vias allowed) on In1/In2 to forbid it.
+- **It routes on inner layers marked `(type power)`** when they hold no plane. **Do not fence them with
+  rule-area keep-outs** (`SetIsRuleArea` + `SetDoNotAllowTracks`): with those, Freerouting failed ~30
+  nets whatever the layer count or via size, which looked like a geometry limit and wasn't. Instead
+  fill each plane layer with a zone (a stand-in net in the router's copy if the real islands don't
+  exist yet); it routes around plane copper like the GND planes. Same board, same layers: 31 → 4.
 - **Power nets without a plane yet get routed as tracks** and clog the signal layers (122 "unrouted
   items" where 64 were signals). Strip them in the router's copy (`pad.SetNetCode(0)`), route, then
   `ImportSpecctraSES` into the real board, which keeps the nets.
