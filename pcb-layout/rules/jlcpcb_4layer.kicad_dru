@@ -1,0 +1,23 @@
+(version 1)
+
+# JLCPCB — multilayer (4/6-layer) limits, for fine-pitch BGA fan-out.
+# Source: jlcpcb.com/capabilities/pcb-capabilities (read 2026-12). The page is internally
+# inconsistent in places (help-centre FAQ says 0.2 mm min hole); confirm on the quote.
+#
+# Board Setup ▸ Constraints values to type in (custom rules can only tighten):
+#   min track 0.09mm | min clearance 0.09mm | min via 0.25mm / hole 0.15mm | min annular 0.05mm
+#   min hole-to-hole 0.2mm | HOLE CLEARANCE 0.2mm (via hole to other copper) | copper-to-edge 0.3mm
+# Default net class: track 0.09mm, clearance 0.09mm, via 0.25 / 0.15mm (wider outside the BGA).
+# BGA pads 0.20–0.25 mm need ENIG. Via-in-pad (filled + capped) is standard on 6+ layers only.
+
+(rule "JLCPCB edge clearance"
+  (constraint edge_clearance (min 0.3mm)))
+
+(rule "JLCPCB via hole to hole"
+  (constraint hole_to_hole (min 0.2mm)))
+
+(rule "JLCPCB via hole to other copper"
+  (constraint hole_clearance (min 0.2mm)))
+
+(rule "JLCPCB silkscreen over pad"
+  (constraint silk_clearance (min 0.15mm)))

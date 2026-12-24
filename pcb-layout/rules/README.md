@@ -33,6 +33,16 @@ generation and checking are different tools:
 | **PCBWay** | 0.127 mm | 0.45 / 0.30 mm | 0.13 mm | 0.30 mm | 0.50 mm | 0.30 mm |
 | **OSH Park** (6 mil) | 0.1524 mm | 0.70 / 0.33 mm | 0.1524 mm | 0.33 mm | 0.50 mm | 0.381 mm |
 
+### JLCPCB multilayer (`jlcpcb_4layer.kicad_dru`): for fine-pitch BGA fan-out
+
+| track / clearance | via dia / drill | via hole to other copper | hole-to-hole | BGA pad | edge clr |
+|---|---|---|---|---|---|
+| 0.09 mm (3 mil accepted in BGA fan-out) | 0.25 / 0.15 mm | **0.20 mm** | 0.20 mm | ≥ 0.20 mm (ENIG below 0.25) | 0.30 mm |
+
+The hole-clearance rule is the one that bites: on a 0.25/0.15 via it means 0.15 mm copper to copper
+around vias, not 0.09. Via centres in a row need ≥ 0.40 mm. Freerouting does not know hole clearance,
+so route with a 0.15 mm net-class clearance and check with KiCad (SKILL.md, fine-pitch BGA section).
+
 (Recommended *drawn* sizes, looser than the absolute min: track **0.2 mm**, via **0.6 / 0.3 mm**.)
 
 ## The default

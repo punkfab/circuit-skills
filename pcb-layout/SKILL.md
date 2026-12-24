@@ -645,6 +645,45 @@ shorts from `fanout_planes.py`'s naive offset). Two rules:
   error (it bit einhander's DFM hole-spacing fix — a via 0.04 mm from a mounting hole "wouldn't delete").
   `create_items([via])` still adds vias fine; only reading them back needs `get_vias()`.
 
+## Fine-pitch BGA fan-out on JLCPCB 4-layer (SoC-down boards)
+
+For an application-processor BGA (hundreds of balls, mixed 0.40/0.65 mm pitch, e.g. Rockchip FCCSP) on
+JLC's 4-layer stack. tscircuit is out here (its JLC import can fail on such parts; use `easyeda2kicad`
+for symbol + footprint) — build the board directly in KiCad Python (`/usr/bin/python3`, `import pcbnew`).
+
+1. **Classify every ball first**, from the footprint + symbol: ring (outer / second / core), and kind
+   (ground / power rail / signal / unused). Decide which interfaces the product uses; leaving unused
+   PHYs (HDMI, eDP, CSI, PCIe, USB3…) unconnected is what makes 2 signal layers enough.
+   Function → ball: the Linux `rk3568-pinctrl.dtsi` style pinctrl groups map interfaces to GPIO names.
+2. **Count escape capacity before drawing**: no trace fits between two 0.40 mm balls (0.18 mm gap, a
+   trace needs 0.27). Outer-row balls go straight out; a second-row ball goes out only through a
+   **gap** in the outer row next to it (match second-row balls to gaps with augmenting paths); the
+   rest need a via in the band between perimeter and core, then the bottom layer.
+3. **Script the escapes, don't autoroute them**: outer/gap traces, band vias, dog-bone vias on the core
+   grid, all checked against the hole rule (`rules/jlcpcb_4layer.kicad_dru`: via centre to foreign
+   copper ≥ 0.275 mm, vias ≥ 0.40 mm apart). Lock them. Then Freerouting only routes the bottom layer
+   from the vias outward.
+4. **Share ground/power vias**: let a ground or power ball join a same-net via within ~0.95 mm by a
+   short top trace (check the segment against foreign copper). Cut vias 262 → 216 on a 565-ball part
+   and fixed every ball that had no room for its own via. The freed bottom-layer channels are the win.
+5. **Real placement before judging the last few nets**: escape pads on a ring assigned by angle prove
+   escape, but DDR command/address lines then fail because their real destination (the DRAM a few mm
+   away) is missing. Place the DRAM, then route.
+
+Freerouting traps found doing this (2.6.0):
+- **It does not know hole clearance.** Route with a 0.15 mm net-class clearance (on a 0.25/0.15 via
+  that equals the 0.2 mm hole rule), then restore 0.09 mm and let KiCad DRC check the real rule.
+  Routing at 0.09 gave 0 unrouted and 202 hole-clearance errors.
+- **It routes on inner layers marked `(type power)`** when they hold no plane. Add a rule area
+  (`ZONE.SetIsRuleArea(True)`, `SetDoNotAllowTracks(True)`, vias allowed) on In1/In2 to forbid it.
+- **Power nets without a plane yet get routed as tracks** and clog the signal layers (122 "unrouted
+  items" where 64 were signals). Strip them in the router's copy (`pad.SetNetCode(0)`), route, then
+  `ImportSpecctraSES` into the real board, which keeps the nets.
+- KiCad Python: `SetNet(board.FindNet(""))` does **not** clear a pad's net; `SetNetCode(0)` does.
+  `ZONE_FILLER.Fill` on a freshly built `BOARD()` segfaults; save, `LoadBoard`, then fill.
+- On 4 layers the decoupling caps want the bottom under the BGA — the same space the escapes use.
+  Place caps, DRAM and escapes together, not in sequence.
+
 ## DRC rulesets (default: JLCPCB)
 
 Make the board legal for whoever fabs it. Rulesets live in `rules/` (**JLCPCB is the default**) and
