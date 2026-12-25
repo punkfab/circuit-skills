@@ -68,6 +68,53 @@ def grow_keepouts(dsn_text, margin_um):
     return re.sub(r'(\(keepout "[^"]*" \(polygon )(\S+ \S+)\s+([-\d.\s]+?)(?=\))', grow, dsn_text)
 
 
+def preflight(board, dsn_text, keep_routing):
+    """Say what the router was actually given, and warn about the two silent ways it gets the wrong board.
+
+    Both cost a day on an RK3566 + LPDDR4 board (2026-12-24): every count of "N unrouted" was measured with
+    0.15 mm tracks and 0.6 mm vias inherited from another project's net class (no track fits between two
+    0.25 mm fan-out vias on a 0.65 mm grid), and with the obstacle copper invisible to the router.
+    """
+    import re
+    import pcbnew
+    um = lambda pat: (lambda m: float(m.group(1)) / 1000 if m else None)(re.search(pat, dsn_text))
+    width, clear = um(r'\(rule\s*\(width ([\d.]+)\)'), um(r'\(rule\s*\(width [\d.]+\)\s*\(clearance ([\d.]+)\)')
+    vias = sorted(set(re.findall(r'\(use_via "?([^")\s]+)', dsn_text)))
+    print(f'route_kicad_dsn: router rules: track {width} mm, clearance {clear} mm, via {", ".join(vias) or "?"} '
+          f'(from the default net class in the board\'s .kicad_pro: check they are this board\'s)', flush=True)
+    if keep_routing:
+        lost = sum(1 for t in board.GetTracks() if t.GetNetCode() <= 0)
+        if lost:
+            print(f'route_kicad_dsn: WARNING {lost} tracks/vias have no net. KiCad\'s Specctra export drops '
+                  f'net-less copper, so the router will not see them and will route through them. Give each a '
+                  f'net (one net per item is enough) instead of SetNetCode(0).', file=sys.stderr, flush=True)
+    if width is None or clear is None:
+        return
+    need = width + 2 * clear                               # copper gap one track needs between two vias
+    cell, grid = pcbnew.FromMM(1.0), {}
+    for t in board.GetTracks():
+        if t.GetClass() == 'PCB_VIA':
+            q = t.GetPosition()
+            grid.setdefault((q.x // cell, q.y // cell), []).append((q.x, q.y, t.GetWidth(pcbnew.F_Cu), t.GetNetCode()))
+    near = blocked = 0
+    for (cx, cy), items in grid.items():
+        for x, y, w, n in items:
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for x2, y2, w2, n2 in grid.get((cx + dx, cy + dy), ()):
+                        if (x2, y2) <= (x, y) or (n == n2 and n > 0):
+                            continue
+                        d = pcbnew.ToMM(((x - x2) ** 2 + (y - y2) ** 2) ** 0.5)
+                        if d < 1.0:
+                            near += 1
+                            blocked += d - pcbnew.ToMM(w + w2) / 2 < need - 1e-6
+    if blocked >= 20:
+        print(f'route_kicad_dsn: NOTE {blocked} of {near} neighbouring via pairs (< 1 mm apart) are closer than '
+              f'one track plus clearances ({need:.3f} mm of copper gap): the router cannot pass between those. '
+              f'If they are a BGA fan-out grid, the track width or clearance above is wrong for this board.',
+              file=sys.stderr, flush=True)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('board', type=Path)
@@ -102,6 +149,8 @@ def main():
     if not pcbnew.ExportSpecctraDSN(board, str(dsn)) or not dsn.exists():
         print(f'route_kicad_dsn: KiCad refused to export {src.name} as DSN', file=sys.stderr)
         return 2
+
+    preflight(board, dsn.read_text(), a.keep_routing)
 
     # Cutout keepouts get the copper-to-edge clearance (project rule, 0.3 mm when there is none).
     edge = 0.3

@@ -30,6 +30,15 @@ once the topology and values are fixed.)
   trace quality — so it complements the "good placement → trivial routing" north star, it doesn't replace
   it. See [Finishing the routing tail](#finishing-the-routing-tail) → `scripts/freeroute.sh`.
 
+- **tscircuit's `pushbutton` (6×6 tact) footprint pairs pins 1-2 and 3-4 internally** — the two
+  pads on each side are one contact. Wire pin1=pin2 to the signal and pin3=pin4 to GND; `pin1`→signal
+  + `pin2`→GND is a permanent short (sbs-synth's BOOT/RESET and freedj's first control board had it).
+- **Large boards (>200 mm) + TraceMaker:** its automatic lattice can take 20 GB and OOM-kill the
+  machine. Use `--pitch-um 100 --fast-bends --no-gpu` under `ulimit -v`; its search window then
+  leaves long airwires around big cutouts → finish with `route_kicad_dsn.py --keep-routing`.
+  Small dense boards can blow up too (`--escape-flow`, 14.8 GB on a 64 × 48 mm BGA crop): always run
+  it in a memory-capped scope, see the BGA fan-out traps.
+
 ## Setup (tscircuit)
 
 ```bash
@@ -689,12 +698,168 @@ Freerouting traps found doing this (2.6.0):
   fill each plane layer with a zone (a stand-in net in the router's copy if the real islands don't
   exist yet); it routes around plane copper like the GND planes. Same board, same layers: 31 → 4.
 - **Power nets without a plane yet get routed as tracks** and clog the signal layers (122 "unrouted
-  items" where 64 were signals). Strip them in the router's copy (`pad.SetNetCode(0)`), route, then
+  items" where 64 were signals). Strip them in the router's copy (`pad.SetNetCode(0)`, pads only: see
+  "Obstacle copper must keep a net" below), route, then
   `ImportSpecctraSES` into the real board, which keeps the nets.
+- **Check the rules the router was given before believing any "N unrouted".** The DSN's track width,
+  clearance and via come from the *default net class in the `.kicad_pro` beside the board you export*,
+  not from the board's design rules. A routing copy built from another project's board inherits that
+  project's class. On an RK3566 + LPDDR4 board the copy carried a carrier board's 0.15 mm track and
+  0.6/0.3 via: between two 0.25 mm fan-out vias on a 0.65 mm grid (0.40 mm gap) no track fits, so the
+  inner balls were unreachable by construction. A day of runs stalled at 11–16 unrouted of 68 on the
+  same dozen nets and got read as placement, then router choice, then layer capacity. With 0.09 mm
+  track and 0.25/0.15 via set on the copy's net class (`GetDefaultNetclass().SetTrackWidth /
+  SetViaDiameter / SetViaDrill`): 1 unrouted by pass 9. `route_kicad_dsn.py` now prints the rules it
+  exported and notes when many neighbouring vias are closer than one track plus clearances: read that
+  line on the first run of every board. **The same nets failing on every run is a rule or geometry
+  error at those pins, not a search problem: look at one of them before changing anything else.**
+- **Obstacle copper must keep a net.** KiCad's Specctra export silently drops tracks and vias with
+  net code 0, so `SetNetCode(0)` on *tracks and vias* (to stop the router connecting them) makes them
+  invisible: the router reported 0 unrouted and the import had 56 shorts through the SoC's power and
+  ground vias. Zero the **pads** of nets you don't want routed (pads still export as obstacles), and
+  give each obstacle track/via its own one-item net (`OBS1`, `OBS2`, ...: nothing to connect) and
+  `SetLocked(True)`. `route_kicad_dsn.py --keep-routing` warns when the board has net-less copper.
+  **Always DRC the routes on the real board, not on the router's copy.**
+- **A layer is only open to the router if no zone covers it.** A carrier's full-board 3.3 V zone on the
+  power layer goes out as a plane; removing a stand-in plane added on top of it opens nothing. Check
+  the router's output for track length per layer before concluding "an extra layer did not help".
+- **Dog-bone via offsets are in board coordinates.** Rotate the BGA by 90/270 and the pitch pair swaps
+  (0.65 × 0.8 becomes 0.8 × 0.65): an offset written before the turn puts every via off-centre
+  (0.195 mm hole-to-pad instead of 0.30, 150 hole-clearance errors). Derive the offset from the pad
+  positions (half the distance to the diagonal neighbour), not from a constant.
+- **Decoupling rows go beside the escape, not across it.** A 0201 column between the DRAM and the SoC's
+  memory edge blocks the component-side layer for the whole bus.
+- **TraceMaker did not route this class of BGA (LPDDR4 FBGA-200, 0.65 × 0.8 mm, JLC hole rule)**, on the
+  same routing copy where Freerouting 2.6.0 reached 0 unrouted of 68 in 9 passes. With dog-bone vias in
+  place and the right rules (0.09 mm track, 0.25/0.15 via, 0.09 mm clearance, `--escape-plan`, 2
+  threads, 176 s): **4 of 68**, 0 vias placed, 63 failures "boxed in; escapes/neck-down: boxed in".
+  Earlier runs with a wrong 0.15 mm track class gave the same 4 of 68, and 19 of 68 with no fan-out and
+  `--escape-flow`. Why is not established (a guess: the one-track gap between fan-out vias has 0.01 mm
+  of slack; it chose a 0.030 mm lattice). Use Freerouting for BGA fan-out fields until that is fixed.
+  `--escape-flow` took 14.8 GB in 90 s on that 64 × 48 mm crop and systemd-oomd killed the whole
+  terminal scope (the agent session with it): run it as
+  `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0 tracemaker ... --threads 2`
+  (3.1 GB at 45 s with `--escape-plan` and 2 threads).
+- **"All nets routed" is where Freerouting stops, not where the routing is good.** It keeps the first complete
+  solution: on the fm36 memory bus four of 68 nets came out 35-48 mm for a 21 mm connection. Its optimizer
+  (`--router.optimizer.enabled=true`; give it `--router.optimizer.max_threads=4` and `-Xmx4g`, the default
+  is a thread per core) ran 100 passes and changed nothing; ripping up only the long nets and re-routing
+  with the rest locked made them worse; opening another layer did not help. Print every net's length
+  against its straight-line distance before believing a result, and expect to fix the outliers yourself.
+- **Find the choke before fighting the router.** A single-net shortest-path search (plain A* on a 0.01 mm
+  grid, via to via on one layer, everything else an obstacle) said the best possible route for those nets
+  was still 29-39 mm: the detours were forced. The cause was the SoC's own fan-out: escape vias of the two
+  0.4 mm perimeter rows form a wall inside the chip edge, and a 0.8 mm gap in that wall takes one track
+  per layer (1.2 mm takes three, 1.6 mm five, at 0.09 mm track with the hole rule). Count gaps in the wall
+  against balls behind it when you design the fan-out; here it was about 12 crossings for 17 nets.
+  **Bunch the wall vias** (each may sit one ball pitch along the row from its ball) so the gaps come in
+  1.2 mm pieces. On fm36 that raised the total by one track and looked like nothing, but it put three more
+  exits beside the pocket that was short, and the same Freerouting run then kept every command net under
+  28 mm with no detours. Judge a fan-out change by the worst pocket, not the total.
+- **Read the SoC vendor's length table before inventing budgets.** Rockchip's RK3568 guide (table 3-18,
+  LPDDR4) asks for DQ/DM within 600 mil of DQS, CA within 500 mil of CLK, DQS within 1200 mil of CLK, and
+  only the P/N pairs tight (12 mil). A guessed 1 mm byte-lane budget turned a passing bus into a day of
+  "length matching". These rules are relative to a strobe or clock, so a group-spread number is not the
+  same check.
+- **Freerouting does not route differential pairs as pairs**: the two legs can differ by millimetres and
+  sit on different layers. Tune them afterwards.
+- **On JLC's 6-layer stack the two inner signal/power layers are 0.1 mm apart and 0.55 mm from the ground
+  planes** (prepreg / core / prepreg / core / prepreg). A signal on In2 references In3, not In1: make In3
+  ground (or that bus's own rail) under a fast bus, and do not open In3 to signals to gain capacity.
 - KiCad Python: `SetNet(board.FindNet(""))` does **not** clear a pad's net; `SetNetCode(0)` does.
   `ZONE_FILLER.Fill` on a freshly built `BOARD()` segfaults; save, `LoadBoard`, then fill.
 - On 4 layers the decoupling caps want the bottom under the BGA — the same space the escapes use.
   Place caps, DRAM and escapes together, not in sequence.
+
+## Complex boards: SoC + PMIC + DRAM (what fm36 taught, Dec 2026)
+
+A board with an application processor, a multi-rail PMIC and memory is three boards' worth of work in one
+outline: a BGA fan-out, a power-distribution design and a few hundred ordinary nets. The section above
+covers the fan-out. These are the mistakes made after it, on an RK3566 + RK809-5 + LPDDR4 6-layer board
+generated by KiCad Python. Most of them passed DRC.
+
+**Order of work.** Do these in this order; each was done late on fm36 and cost a re-route.
+
+1. **Check the parts against their datasheets before placing anything**, in a separate agent, with the
+   netlist in hand: pin number to function, what unused pins need, which suffix variant the stocked
+   part number is, the vendor's recommended passives. On fm36 the pin maps of all three regulators were
+   right and the schematic was still wrong in seven places:
+   - nine unused PMIC pins (codec clocks, battery sense) were open; the vendor's reference grounds them,
+   - the open-drain reset line had no pull-up,
+   - the stocked LCSC number of the 3.3 V buck was the 1.4 MHz `B1` variant, not the 500 kHz part the
+     inductor and feedback network were chosen for (4.7 uH where its table stops at 3.3 uH),
+   - that inductor's rated current was 2 A on a 3 A regulator feeding every other rail,
+   - the system rail sat 0.13 V above the PMIC's under-voltage shutdown,
+   - the buck outputs had half the vendor's capacitance,
+   - a "6 A" regulator was a 5 A part.
+   "The symbol matches the datasheet" and "the circuit matches the datasheet" are different checks: ask
+   for both. A reference schematic of a shipping board with the same chipset (here Radxa ROCK 3A) answers
+   the second one faster than the datasheet does.
+2. **Place every regulator's support parts from the chip's real pad positions, then run
+   `scripts/check_power_placement.py <board>` before any routing.** It finds each switch node (a net
+   joining an IC pin to one inductor), reports pin-to-inductor distance and whether the inductor is
+   outward from the pin or across the chip, and for every supply pin of those ICs the distance to the
+   nearest capacitor on that net. fm36's PMIC was turned 180 degrees from what its crystal, LDO capacitors
+   and inductors had been placed for: 6 of 8 switch nodes read ACROSS THE CHIP at 4-12 mm, input
+   capacitors were 3-8 mm from their pins, and nothing else flagged it. DRC was clean, the ratsnest
+   looked normal, and the router connected all of it with 0.09 mm tracks round the chip. Two days of
+   routing sat on top of that placement. The same run flagged a 3.3 V buck with its switch pin facing
+   away from its inductor, and the charger/boost IC inherited from an earlier board.
+   - For a back-side part, pad positions are mirrored: read pin sides from the placed footprint, never
+     from the datasheet drawing.
+   - Order matters: input capacitor nearest its VCC pin (its loop carries the switching edges), inductor
+     next, output capacitor after the inductor. Switch-node length is in series with the inductor and
+     matters much less than the input loop.
+   - Leave a 0.6-1.3 mm fan-out band between a fine-pitch QFN's pin tips and the first part: the other
+     pins on that side need it for their vias.
+3. **Give every capacitor its net by name.** fm36 assigned decoupling nets "to the nearest pad of that
+   rail". That is fine for a row of identical 100 nF parts and wrong for regulator capacitors: moving
+   parts silently swapped an input capacitor and an output capacitor (a 3.3 V to 0.9 V short, caught
+   only because DRC ran on the next build). It also hid the rotated PMIC: whatever sat nearest got the
+   net, so the netlist always looked plausible.
+4. **Plan the rail islands as a planar problem before drawing polygons.** List the rail sources in order
+   round the PMIC and the sinks in order along the SoC edge; rails that would have to cross get a second
+   layer at one chosen place (an outer-layer island, or one wide track on the inner signal layer) decided
+   up front. Islands on the power layer also close off pockets of the base plane: a rail that starts
+   inside a pocket (the PMIC's switched 3.3 V output) needs its own bridge out.
+5. **Lay the high-current copper yourself, before the router runs, and lock it**: switch nodes, VCC pins
+   to their capacitors, inductor outputs to their capacitors, each regulator's input. The router then
+   only has signals and small rails left.
+6. Route, then **widen what the router laid on supply nets**. Freerouting uses the default class width
+   for everything; a per-class width in the DSN makes fine-pitch pins unreachable. A post-pass that tries
+   each supply track at 0.5 / 0.4 / 0.3 / ... mm and keeps the widest that still clears other-net copper
+   and holes on its layer does the job without re-routing (fm36 `tools/fatten.py`, built on the same
+   clearance grid as its via placer).
+
+**Router behaviour to plan for** (Freerouting 2.6.0, through `route_kicad_dsn.py --keep-routing`):
+
+- **It saves only when it stops on its pass count.** A wall-clock limit that kills it loses the whole
+  run (fm36: 15 minutes, 13 unrouted, nothing written). Set `--passes` to end the run and make the time
+  limit a backstop several times longer.
+- **It does not keep other nets off a zone on an outer layer.** A power island drawn on the front was
+  crossed by signal tracks and cut in two; the refill then reports the island against itself and the
+  rail is open. Put a 1 mm locked track of the island's net down the middle of every outer-layer island
+  before routing (inner plane layers are safe: zones there go out as planes).
+- **A second pass over the leftovers barely helps** (24 open to 19 with everything else locked). The
+  same handful failing each time is a geometry fact at those pins: go and look at one.
+- **Signals that cannot leave the SoC: re-pin them.** Five nets (I2S to the codec, a UART) never routed
+  in three runs. Their balls were on the SoC edge facing the DRAM, behind the memory bus on every layer.
+  SoCs offer most functions on two or three pin groups: pick the group on a free edge from the vendor's
+  pinmux table (kernel `pinctrl` dtsi is a machine-readable copy) and check its IO domain voltage.
+  Decide pin groups by which side of the chip faces the part they talk to, at schematic time.
+- **Adding balls to a routed fan-out:** append them after the existing set and diff the fan-out's copper
+  against the previous build. Unchanged existing copper means the routed memory bus still fits.
+
+**Geometry notes**
+
+- A 0.25/0.15 mm via on the stub of a 0.35 mm pitch QFN pin leaves exactly 0.20 mm from its hole to a
+  neighbouring pin's 0.15 mm track: on the limit. Neck the neighbours to 0.13 mm beside the via, or
+  stagger the vias in two rows.
+- KiCad DRC reports clearance against the **net class** value, not the board minimum. A class left at
+  0.127 mm flagged the fan-out's own 0.114 mm ball-field gaps on a board whose fab minimum is 0.09 mm.
+  Set the class to what the fab needs and keep generated copper at a larger margin in the generators.
+- KiCad Python: sorting a list of `(distance, pad)` tuples compares pads on ties and raises
+  "Less than operator not defined for item type PAD". Sort with `key=lambda c: c[0]`.
 
 ## DRC rulesets (default: JLCPCB)
 
@@ -795,6 +960,8 @@ have **two sides** — generation and checking are different tools:
 - `kicad-cli pcb drc <f>.kicad_pcb` on the export: triage `unconnected_items` (route them) vs
   `tracks_crossing`/`shorting_items` (real — rip up & reroute) vs via-rule (global config).
 - Decap caps actually land on their pins (check `pcb_component.center` vs `pinmap.json`).
+- `scripts/check_power_placement.py <board>` on any board with a switching regulator: no switch node
+  ACROSS THE CHIP, input capacitors within a few mm of their pins.
 - All assembled parts are JLCPCB-stocked; `imports/*` pin the LCSC numbers.
 - **Final DFM gate — `scripts/dfm_check.py <board>` (run before ordering; `make_fab.sh` runs it as
   step [0]).** KiCad's default DRC does NOT enforce fab **hole-to-hole spacing**, so a finisher via
@@ -846,6 +1013,7 @@ tools/genpinmap.mjs    imports/*.tsx -> lib/pinmap.json
 scripts/route.sh           THE pipeline: export->merge_nets->keepouts->fast Freerouting->IPC inject->DRC
 scripts/routecheck.sh      measured loop: unrouted + time per block
 scripts/outline-check.mjs  board-outline rule: parts outside the outline / in a cutout
+scripts/check_power_placement.py  regulators: switch pin to inductor, supply pin to capacitor, before routing
 scripts/drc_check.py       triage DRC: PLACEMENT (courtyard) / ROUTING (shorts, unconnected) / FALSE / RULE-COSMETIC
 scripts/route4.sh          4-layer pipeline: export->DSN prep (planes, side-split, keepouts)->freert224->IPC planes+SES->DRC
 scripts/dsn_split_sides.py un-mirror top/bottom parts sharing one DSN image (tscircuit export bug)
@@ -1121,7 +1289,8 @@ were read as two corners.
 
 Passing geometry gates is not a signal-integrity signoff. For USB, Ethernet, crystal,
 and other critical paths, define `<board>.routing-policy.json` and run
-`scripts/check_critical_routing.py <board>`. The viewer runs it when the sidecar exists;
+`scripts/check_critical_routing.py <board>` (it compares lengths only for `differential_pair` groups of two
+legs: a spread across a byte lane, or a limit relative to a strobe/clock, needs its own check). The viewer runs it when the sidecar exists;
 without a policy it explicitly reports critical routing NOT ASSESSED. See
 [scripts/CRITICAL_ROUTING.md](scripts/CRITICAL_ROUTING.md) for the policy format,
 requirements, and measurement limitations. Review actual stackup/impedance and return
